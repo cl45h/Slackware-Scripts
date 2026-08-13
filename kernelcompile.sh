@@ -261,22 +261,78 @@ es_version_valida() {
     fi
 }
 
-# Descargar el kernel desde kernel.org y extraerlo
+# Descargar el kernel desde kernel.org y extraerlo (elige el mirror más rápido)
 descargar_y_extraer_kernel() {
     local version=$1
-    local url="https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/linux-$version.tar.xz"
+    local ruta="v${version%%.*}.x/linux-$version.tar.xz"
+    # Cada mirror usa un prefijo de ruta distinto
+    local mirrors=(
+        "https://mirror.math.princeton.edu/pub/kernel/linux/kernel/$ruta"
+        "https://mirrors.edge.kernel.org/pub/linux/kernel/$ruta"
+        "https://mirrors.mit.edu/kernel/linux/kernel/$ruta"
+        "https://cdn.kernel.org/pub/linux/kernel/$ruta"
+    )
     if [ -d "/usr/src/linux-$version" ]; then
         echo "Ya existe /usr/src/linux-$version, salteo la descarga."
         return 0
     fi
-    if wget -q --show-progress "$url"; then
-        echo "Kernel versión $version descargado exitosamente."
-        tar -xpf "linux-$version.tar.xz"
-        return 0  # Descarga y extracción exitosas
-    else
-        echo "Error: Kernel versión $version no encontrado en kernel.org."
-        return 1  # Error en la descarga
+
+    # Bajo 4MB de prueba de cada mirror y me quedo con el más rápido
+    echo "Midiendo velocidad de los mirrors (4MB de prueba de cada uno)..."
+    local url host vel medidos=""
+    for url in "${mirrors[@]}"; do
+        host=$(echo "$url" | cut -d/ -f3)
+        vel=$(curl -sfL --max-time 15 -r 0-4194303 -o /dev/null -w '%{speed_download}' "$url" 2>/dev/null)
+        vel=${vel%%.*}; vel=${vel//[!0-9]/}; [ -z "$vel" ] && vel=0
+        printf "  %-34s %6s KB/s\n" "$host" "$((10#$vel / 1024))"
+        medidos+="$vel $url"$'\n'
+    done
+
+    # Ordenar por velocidad y bajar de más rápido a más lento (si uno falla, sigue el próximo)
+    local ordenados
+    ordenados=$(printf '%s' "$medidos" | sort -rn | awk '{print $2}')
+
+    # El sha256 lo saco siempre del cdn oficial, aunque el tarball venga de otro mirror.
+    # Así un mirror que sirva un tarball tocado no pasa: el hash no coincide y lo descarto.
+    local sums_url="https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/sha256sums.asc"
+    local esperado
+    esperado=$(curl -sfL --max-time 30 "$sums_url" \
+        | awk -v f="linux-$version.tar.xz" '{n=$2; sub(/^\*/,"",n)} n==f {print $1}')
+    if [ -z "$esperado" ]; then
+        echo "Error: no obtuve el sha256 oficial de kernel.org para linux-$version."
+        echo "Sin hash de referencia no sigo."
+        return 1
     fi
+    echo "sha256 oficial: $esperado"
+
+    for url in $ordenados; do
+        host=$(echo "$url" | cut -d/ -f3)
+        echo "Descargando desde $host ..."
+        if ! wget -q --show-progress "$url"; then
+            echo "Falló la descarga de $host, pruebo el siguiente..."
+            rm -f "linux-$version.tar.xz"
+            continue
+        fi
+        local real
+        real=$(sha256sum "linux-$version.tar.xz" | awk '{print $1}')
+        if [ "$real" != "$esperado" ]; then
+            echo "¡ALERTA! sha256 NO coincide en $host."
+            echo "  esperaba: $esperado"
+            echo "  vino:     $real"
+            echo "Tarball corrupto o adulterado, lo descarto y pruebo el siguiente."
+            rm -f "linux-$version.tar.xz"
+            continue
+        fi
+        echo "sha256 verificado OK."
+        if tar -xpf "linux-$version.tar.xz"; then
+            echo "Kernel versión $version descargado, verificado y extraído exitosamente."
+            return 0
+        fi
+        echo "Falló la extracción en $host, pruebo el siguiente..."
+        rm -f "linux-$version.tar.xz"
+    done
+    echo "Error: Kernel versión $version no se pudo bajar/verificar de ningún mirror."
+    return 1  # Error en la descarga
 }
 
 # Función para instalar el kernel de Ubuntu
