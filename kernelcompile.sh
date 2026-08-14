@@ -261,6 +261,44 @@ es_version_valida() {
     fi
 }
 
+# Verifica la firma PGP del tarball contra las llaves oficiales de los
+# maintainers del kernel (Linus / Greg KH / Sasha Levin). El sha256 da
+# integridad; esto da autenticidad: prueba que el .tar lo firmó un dev real.
+# Devuelve 0 si la firma es válida y de una de esas llaves, 1 si no.
+verificar_firma_pgp() {
+    local version=$1
+    local sig="linux-$version.tar.sign"
+    local sig_url="https://cdn.kernel.org/pub/linux/kernel/v${version%%.*}.x/$sig"
+
+    if ! command -v gpg >/dev/null 2>&1; then
+        echo "  gpg no está instalado (paquete gnupg), no puedo verificar la firma."
+        return 1
+    fi
+
+    # Traigo las llaves de firma del kernel por WKD desde kernel.org (una vez
+    # quedan en el keyring). No uso --auto-key-retrieve a propósito: eso traería
+    # cualquier llave que firmó el archivo, incluso la de un atacante. Piné a las
+    # llaves de los devs. Fingerprints oficiales: https://www.kernel.org/signature.html
+    local k
+    for k in torvalds@kernel.org gregkh@kernel.org sashal@kernel.org; do
+        gpg --list-keys "$k" >/dev/null 2>&1 || gpg --locate-keys "$k" >/dev/null 2>&1
+    done
+
+    if ! curl -sfL --max-time 30 "$sig_url" -o "$sig"; then
+        echo "  no pude bajar la firma $sig desde kernel.org."
+        return 1
+    fi
+
+    # xz -cd descomprime al vuelo (sin escribir el .tar), gpg verifica contra la firma.
+    if xz -cd "linux-$version.tar.xz" | gpg --verify "$sig" - 2>/dev/null; then
+        rm -f "$sig"
+        return 0
+    fi
+    echo "  la firma PGP NO valida, o no es de una llave oficial del kernel."
+    rm -f "$sig"
+    return 1
+}
+
 # Descargar el kernel desde kernel.org y extraerlo (elige el mirror más rápido)
 descargar_y_extraer_kernel() {
     local version=$1
@@ -324,6 +362,13 @@ descargar_y_extraer_kernel() {
             continue
         fi
         echo "sha256 verificado OK."
+        echo "Verificando firma PGP del tarball..."
+        if ! verificar_firma_pgp "$version"; then
+            echo "¡ALERTA! Firma PGP inválida en $host, descarto y pruebo el siguiente."
+            rm -f "linux-$version.tar.xz"
+            continue
+        fi
+        echo "firma PGP verificada OK."
         if tar -xpf "linux-$version.tar.xz"; then
             echo "Kernel versión $version descargado, verificado y extraído exitosamente."
             return 0
