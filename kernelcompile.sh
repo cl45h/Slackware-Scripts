@@ -42,6 +42,17 @@ if [ "$(pwd)" != "/usr/src" ]; then
     }
 fi
 
+# Ojo: el nombre del directorio fuente y el release del kernel NO son lo mismo.
+# /usr/src/linux-7.2 instala los módulos en /lib/modules/7.2.0 porque upstream le saca
+# el .0 al tarball. Si buscás los módulos por el nombre del dir, mkinitrd te tira
+# "No kernel modules tree found" y te quedás sin initrd.
+kver() {
+    local r
+    r=$(make -s -C "/usr/src/linux-$kernel_version" kernelrelease 2>/dev/null | tail -1)
+    # Antes de configurar todavía no hay .config, así que el nombre del dir es lo único que hay.
+    [ -n "$r" ] && echo "$r" || echo "$kernel_version"
+}
+
 # Función para compilar el kernel
 build_kernel() {
     if [ -z "$kernel_version" ]; then
@@ -86,7 +97,7 @@ build_kernel() {
         # Compilar los módulos e instalarlos (esto también corre depmod para la versión nueva)
         if make -j"$nucleos" modules && make modules_install; then
             echo "Compilación de módulos e instalación completadas exitosamente."
-            echo "Módulos instalados en /lib/modules/$kernel_version"
+            echo "Módulos instalados en /lib/modules/$(kver)"
         else
             echo "Error: No se pudieron compilar los módulos e instalar."
         fi
@@ -101,7 +112,7 @@ ajustes_finales() {
         echo "Error: Debes ingresar la versión del kernel primero."
         return
     fi
-    VER="$kernel_version"
+    VER=$(kver)
 
     if [ ! -d "/boot" ]; then
         echo "Error: El directorio /boot no existe."
@@ -109,8 +120,8 @@ ajustes_finales() {
     fi
 
     # Ubicarse en el árbol del kernel para tomar bzImage/System.map/.config
-    cd "/usr/src/linux-$VER" || {
-        echo "Error: No encuentro /usr/src/linux-$VER. Compilá el kernel primero (opción 2)."
+    cd "/usr/src/linux-$kernel_version" || {
+        echo "Error: No encuentro /usr/src/linux-$kernel_version. Compilá el kernel primero (opción 2)."
         return
     }
 
@@ -182,7 +193,7 @@ instalacion_bootloader() {
         echo "Error: Debes ingresar la versión del kernel primero."
         return
     fi
-    VER="$kernel_version"
+    VER=$(kver)
 
     if [ ! -s "/boot/initrd-$VER.img" ]; then
         echo "Aviso: no encuentro /boot/initrd-$VER.img. Corré primero 'Ajustes Finales' (opción 3)"
@@ -223,7 +234,7 @@ rebuild_modulos_externos() {
         echo "Error: Debes ingresar la versión del kernel primero."
         return
     fi
-    VER="$kernel_version"
+    VER=$(kver)
 
     if [ ! -d "/lib/modules/$VER" ]; then
         echo "No existe /lib/modules/$VER. Compilá e instalá el kernel primero (opciones 2 y 3)."
